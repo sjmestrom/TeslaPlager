@@ -1,0 +1,90 @@
+#include <ELECHOUSE_CC1101_SRC_DRV.h>
+//-------------------------------------------------------------------------------
+// ESP32-C3 + CC1101 (433,92 MHz OOK)
+// Arduino: Board = "ESP32C3 Dev Module", USB CDC On Boot = Enabled
+//-------------------------------------------------------------------------------
+#define LED_PIN           1    // optioneel lampje / meetpunt
+#define CC1101_GDO0_PIN   10   // GDO0 = OOK data out
+#define CC1101_CS_PIN     7    // CSN
+#define CC1101_SCK_PIN    4    // SCK
+#define CC1101_MOSI_PIN   6    // MOSI
+#define CC1101_MISO_PIN   5    // MISO
+//-------------------------------------------------------------------------------
+bool transmit_433_mhz = true;
+bool transmit_315_mhz = false;
+const uint16_t pulseWidth = 400;       // microseconden
+const uint16_t messageDistance = 23;   // milliseconden
+const uint8_t transmissions = 5;
+const uint8_t sequence[] = {
+  0x02,0xAA,0xAA,0xAA,
+  0x2B,
+  0x2C,0xCB,0x33,0x33,0x2D,0x34,0xB5,0x2B,0x4D,0x32,0xAD,0x2C,0x56,0x59,0x96,0x66,
+  0x66,0x5A,0x69,0x6A,0x56,0x9A,0x65,0x5A,0x58,0xAC,0xB3,0x2C,0xCC,0xCC,0xB4,0xD2,
+  0xD4,0xAD,0x34,0xCA,0xB4,0xA0
+};
+const uint8_t messageLength = sizeof(sequence);
+//-------------------------------------------------------------------------------
+void setup() {
+  Serial.begin(115200);
+  delay(2000);
+  Serial.println("[+] Serial initialized");
+
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
+  pinMode(CC1101_GDO0_PIN, OUTPUT);
+  digitalWrite(CC1101_GDO0_PIN, LOW);
+
+  ELECHOUSE_cc1101.setSpiPin(CC1101_SCK_PIN, CC1101_MISO_PIN, CC1101_MOSI_PIN, CC1101_CS_PIN);
+  ELECHOUSE_cc1101.Init();
+
+  // --- diagnose: wat zegt de chip over SPI? ---
+  byte part = ELECHOUSE_cc1101.SpiReadStatus(0x30);  // PARTNUM
+  byte ver  = ELECHOUSE_cc1101.SpiReadStatus(0x31);  // VERSION
+  Serial.print("[i] PARTNUM = 0x"); Serial.println(part, HEX);
+  Serial.print("[i] VERSION = 0x"); Serial.println(ver, HEX);
+  if (ver == 0x00 || ver == 0xFF) {
+    Serial.println("[!] Geen SPI-antwoord -> HARDWARE (soldeer/MISO/voeding/dood moduultje)");
+  } else {
+    Serial.println("[+] CC1101 praat over SPI");
+  }
+
+  // Configureer CC1101 (sowieso, ook zonder detectie)
+  ELECHOUSE_cc1101.setModulation(2);                 // ASK/OOK
+  ELECHOUSE_cc1101.setMHZ(433.92);
+  ELECHOUSE_cc1101.setPA(10);                        // max vermogen
+  ELECHOUSE_cc1101.setDRate(2.5);
+  ELECHOUSE_cc1101.setDeviation(0);
+  ELECHOUSE_cc1101.setPktFormat(3);                  // async serial
+  ELECHOUSE_cc1101.setSyncMode(0);
+  ELECHOUSE_cc1101.SpiWriteReg(CC1101_IOCFG0, 0x2D); // GDO0 = data-ingang
+  Serial.println("[+] Zender klaar");
+}
+//-------------------------------------------------------------------------------
+void sendByte(uint8_t dataByte) {
+  for (int8_t bit = 7; bit >= 0; bit--) {            // MSB eerst
+    digitalWrite(CC1101_GDO0_PIN, (dataByte & (1 << bit)) ? HIGH : LOW);
+    delayMicroseconds(pulseWidth);
+  }
+}
+void sendSequence() {
+  for (uint8_t i = 0; i < messageLength; i++) sendByte(sequence[i]);
+}
+void transmitBurst(float mhz) {
+  ELECHOUSE_cc1101.setMHZ(mhz);
+  Serial.print(F("[+] Transmitting ")); Serial.print(mhz); Serial.println(F(" MHz"));
+  digitalWrite(LED_PIN, HIGH);
+  ELECHOUSE_cc1101.SpiStrobe(CC1101_STX);            // TX aan
+  for (uint8_t t = 0; t < transmissions; t++) {
+    sendSequence();
+    delay(messageDistance);
+  }
+  ELECHOUSE_cc1101.SpiStrobe(CC1101_SIDLE);          // TX uit
+  digitalWrite(LED_PIN, LOW);
+  Serial.println(F("[+] Transmission completed"));
+}
+//-------------------------------------------------------------------------------
+void loop() {
+  if (transmit_433_mhz) transmitBurst(433.92);
+  if (transmit_315_mhz) transmitBurst(315.00);
+  delay(800);
+}
